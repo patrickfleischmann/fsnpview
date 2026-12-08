@@ -497,6 +497,16 @@ QPushButton:focus { border-color: #3e3e3e; }</string>
              </widget>
             </item>
             <item>
+             <widget class="QPushButton" name="pushButtonSettings">
+              <property name="text">
+               <string>Settings</string>
+              </property>
+              <property name="toolTip">
+               <string>Open Plot Settings</string>
+              </property>
+             </widget>
+            </item>
+            <item>
              <spacer name="horizontalSpacer_4">
               <property name="orientation">
                <enum>Qt::Orientation::Horizontal</enum>

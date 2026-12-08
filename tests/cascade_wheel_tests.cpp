@@ -6,6 +6,10 @@
 #include <QLineEdit>
 #include <QComboBox>
 #include <QCheckBox>
+#include <QFontMetrics>
+#include <QHeaderView>
+#include <QPushButton>
+#include <QTimer>
 #include "qcustomplot.h"
 #include <cmath>
 #include <QRect>
@@ -14,6 +18,7 @@
 #include "mainwindow.h"
 #include "networkcascade.h"
 #include "networklumped.h"
+#include "plotsettingsdialog.h"
 
 #include <algorithm>
 #include <iostream>
@@ -21,6 +26,7 @@
 namespace {
 constexpr int ColumnTo = 3;
 constexpr int ColumnFrom = 4;
+constexpr int ColumnFirstParameterValue = 6;
 
 bool sendWheelEvent(QTableView *view, const QModelIndex &index, int angleDeltaY)
 {
@@ -48,6 +54,50 @@ int main(int argc, char **argv)
     MainWindow window;
     window.show();
     QApplication::processEvents(QEventLoop::AllEvents);
+
+    auto *lumpedView = window.findChild<QTableView *>("tableViewNetworkLumped");
+    auto *cascadeView = window.cascadeTableView();
+    if (!lumpedView || !cascadeView || !lumpedView->isColumnHidden(ColumnTo)
+            || !lumpedView->isColumnHidden(ColumnFrom) || cascadeView->isColumnHidden(ColumnTo)
+            || cascadeView->isColumnHidden(ColumnFrom)) {
+        std::cerr << "Port columns should be visible only in the cascade\n";
+        return 1;
+    }
+    for (auto *view : {lumpedView, cascadeView}) {
+        QFont valueFont = view->font();
+        valueFont.setBold(true);
+        const QFontMetrics metrics(valueFont);
+        for (int column = ColumnFirstParameterValue; column < view->model()->columnCount(); column += 2) {
+            const int width = view->columnWidth(column);
+            if (view->horizontalHeader()->sectionResizeMode(column) != QHeaderView::Fixed
+                    || width < metrics.horizontalAdvance(QStringLiteral("000000000"))
+                    || width >= metrics.horizontalAdvance(QStringLiteral("000000000000"))) {
+                std::cerr << "Value columns should fit nine characters with padding\n";
+                return 1;
+            }
+        }
+    }
+    if (lumpedView->model()->index(0, ColumnFirstParameterValue).data().toString() != QStringLiteral("50"))
+        return 1;
+
+    auto *autoscale = window.findChild<QPushButton *>("pushButtonAutoscale");
+    auto *settings = window.findChild<QPushButton *>("pushButtonSettings");
+    if (!autoscale || !settings || settings->parentWidget() != autoscale->parentWidget()
+            || settings->x() <= autoscale->geometry().right())
+        return 1;
+    bool settingsOpened = false;
+    QTimer::singleShot(0, &window, [&settingsOpened] {
+        auto *modal = QApplication::activeModalWidget();
+        settingsOpened = qobject_cast<PlotSettingsDialog *>(modal) != nullptr;
+        if (modal)
+            modal->close();
+    });
+    settings->click();
+    QApplication::processEvents();
+    if (!settingsOpened) {
+        std::cerr << "Settings should open the Plot Settings dialog\n";
+        return 1;
+    }
 
     auto *windowType = window.findChild<QComboBox*>("comboBoxTdrWindow");
     if (!windowType || windowType->currentText() != "Hann"
@@ -125,12 +175,6 @@ int main(int argc, char **argv)
     window.addNetworkToCascade(network);
     QApplication::processEvents();
 
-    QTableView *cascadeView = window.cascadeTableView();
-    if (!cascadeView) {
-        std::cerr << "Cascade view not found" << std::endl;
-        return 1;
-    }
-
     auto *model = qobject_cast<QStandardItemModel*>(cascadeView->model());
     if (!model) {
         std::cerr << "Unexpected cascade model type" << std::endl;
@@ -139,6 +183,10 @@ int main(int argc, char **argv)
 
     if (model->rowCount() == 0) {
         std::cerr << "Cascade model has no rows" << std::endl;
+        return 1;
+    }
+    if (model->index(0, ColumnFirstParameterValue).data().toString() != QStringLiteral("50")) {
+        std::cerr << "Cascade values should display without leading spaces\n";
         return 1;
     }
 

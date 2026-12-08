@@ -28,6 +28,7 @@
 #include <QWheelEvent>
 #include <QStyledItemDelegate>
 #include <QFont>
+#include <QFontMetrics>
 #include <QStyle>
 #include <QApplication>
 #include <QStringList>
@@ -128,6 +129,9 @@ MainWindow::MainWindow(QWidget *parent)
     ui->splitter_2->setStretchFactor(1, 1);
     ui->checkBoxCrossHair->setChecked(false);
     m_plot_manager = new PlotManager(ui->widgetGraph, this);
+    ui->pushButtonSettings->setStyleSheet(ui->pushButtonAutoscale->styleSheet());
+    connect(ui->pushButtonSettings, &QPushButton::clicked,
+            m_plot_manager, &PlotManager::showPlotSettingsDialog);
     m_cascade->setColor(Qt::magenta);
     connect(ui->checkBoxGateMarkers, &QCheckBox::toggled,
             m_plot_manager, &PlotManager::setGateMarkersVisible);
@@ -375,6 +379,19 @@ void MainWindow::setupTableColumns(QTableView* view)
     for (int i = 2; i < view->model()->columnCount(); ++i) {
         header->setSectionResizeMode(i, QHeaderView::ResizeToContents);
     }
+
+    if (view != ui->tableViewNetworkLumped && view != ui->tableViewCascade)
+        return;
+
+    QFont valueFont = view->font();
+    valueFont.setBold(true);
+    const int margin = view->style()->pixelMetric(QStyle::PM_FocusFrameHMargin, nullptr, view) + 1;
+    const int valueWidth = QFontMetrics(valueFont).horizontalAdvance(QString(9, QLatin1Char('0')))
+            + 2 * margin + (view->showGrid() ? 1 : 0);
+    for (int column = ColumnFirstParameterValue; column < view->model()->columnCount(); column += 2) {
+        header->setSectionResizeMode(column, QHeaderView::Fixed);
+        view->setColumnWidth(column, valueWidth);
+    }
 }
 
 void MainWindow::resizeEvent(QResizeEvent *event)
@@ -455,6 +472,8 @@ void MainWindow::configureLumpedAndCascadeColumns(int parameterCount)
 
     m_network_lumped_model->setColumnCount(headers.size());
     m_network_lumped_model->setHorizontalHeaderLabels(headers);
+    ui->tableViewNetworkLumped->hideColumn(ColumnTo);
+    ui->tableViewNetworkLumped->hideColumn(ColumnFrom);
 
     m_network_cascade_model->setColumnCount(headers.size());
     m_network_cascade_model->setHorizontalHeaderLabels(headers);
@@ -488,7 +507,8 @@ void MainWindow::appendParameterItems(QList<QStandardItem*>& row, Network* netwo
         QStandardItem* valueItem = new QStandardItem();
         if (lumped && paramIndex < lumped->parameterCount()) {
             descriptionItem->setText(lumped->parameterDescription(paramIndex));
-            valueItem->setText(Network::formatEngineering(lumped->parameterValue(paramIndex)));
+            valueItem->setText(Network::formatEngineering(lumped->parameterValue(paramIndex), false));
+            valueItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
             valueItem->setFlags(Qt::ItemIsSelectable | Qt::ItemIsEditable | Qt::ItemIsEnabled);
         } else {
             valueItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
@@ -1060,7 +1080,7 @@ void MainWindow::onNetworkLumpedModelChanged(QStandardItem *item)
             }
             {
                 QSignalBlocker blocker(m_network_lumped_model);
-                item->setText(Network::formatEngineering(network->parameterValue(parameterIndex)));
+                item->setText(Network::formatEngineering(network->parameterValue(parameterIndex), false));
             }
         } else {
             QSignalBlocker blocker(m_network_lumped_model);
@@ -1132,7 +1152,7 @@ void MainWindow::onNetworkCascadeModelChanged(QStandardItem *item)
             }
             {
                 QSignalBlocker blocker(m_network_cascade_model);
-                item->setText(Network::formatEngineering(network->parameterValue(parameterIndex)));
+                item->setText(Network::formatEngineering(network->parameterValue(parameterIndex), false));
             }
         } else {
             QSignalBlocker blocker(m_network_cascade_model);
@@ -2331,7 +2351,7 @@ bool MainWindow::eventFilter(QObject *obj, QEvent *event)
                     val *= multiplier;
                 else if (wheelEvent->angleDelta().y() < 0)
                     val /= multiplier;
-                valueItem->setText(Network::formatEngineering(val));
+                valueItem->setText(Network::formatEngineering(val, false));
             }
             return true;
         };

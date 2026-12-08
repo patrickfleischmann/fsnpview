@@ -34,6 +34,7 @@ public:
     void setCascade(NetworkCascade* cascade);
     void updatePlots(const QStringList& sparams, PlotType type);
     void autoscale();
+    void showPlotSettingsDialog();
     QColor nextColor();
     void setXAxisScaleType(QCPAxis::ScaleType type);
     void setCrosshairEnabled(bool enabled);
@@ -96,7 +97,6 @@ private:
     void clearSmithMarkers();
     void addSmithMarkers(const QVector<double>& x, const QVector<double>& y, const QColor& color);
     void updateAxisTickers();
-    void showPlotSettingsDialog();
     void applyAxisRanges(const PlotSettingsDialog &dialog);
     void applyMarkerPositions(const PlotSettingsDialog &dialog);
     void applyGridSettings(const PlotSettingsDialog &dialog);
