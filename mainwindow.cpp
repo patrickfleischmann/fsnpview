@@ -10,6 +10,11 @@
 #include "cascadeio.h"
 #include <QFileDialog>
 #include <QMenuBar>
+#include <QMenu>
+#include <QToolBar>
+#include <QFileInfo>
+#include <QMouseEvent>
+#include <QScopedValueRollback>
 #include <QCheckBox>
 #include <QSet>
 #include <QTableView>
@@ -204,20 +209,13 @@ MainWindow::MainWindow(QWidget *parent)
     connect(ui->tableViewCascade, &QTableView::clicked, this, &MainWindow::onColorColumnClicked);
 
     connect(m_server, &Server::filesReceived, this, &MainWindow::onFilesReceived);
-    connect(ui->widgetGraph, &QCustomPlot::plottableClick,
-            this, &MainWindow::onGraphSelectionChanged);
 
-    connect(ui->checkBoxCursorA, &QCheckBox::stateChanged, this, [this](int state){
-        m_plot_manager->setCursorAVisible(state == Qt::Checked);
-    });
-
-    connect(ui->checkBoxCursorB, &QCheckBox::stateChanged, this, [this](int state){
-        m_plot_manager->setCursorBVisible(state == Qt::Checked);
-    });
-
-    connect(ui->checkBoxCrossHair, &QCheckBox::stateChanged, this, [this](int state){
-        m_plot_manager->setCrosshairEnabled(state == Qt::Checked);
-    });
+    connect(ui->checkBoxCursorA, &QCheckBox::toggled,
+            m_plot_manager, &PlotManager::setCursorAVisible);
+    connect(ui->checkBoxCursorB, &QCheckBox::toggled,
+            m_plot_manager, &PlotManager::setCursorBVisible);
+    connect(ui->checkBoxCrossHair, &QCheckBox::toggled,
+            m_plot_manager, &PlotManager::setCrosshairEnabled);
 
     ui->checkBoxS21->setChecked(true);
     updatePlots();
@@ -232,8 +230,26 @@ MainWindow::~MainWindow()
     qDeleteAll(m_networks);
 }
 
+namespace {
+constexpr int DifferenceRole = Qt::UserRole + 1;
+constexpr int FileColumn = 2;
+constexpr int FolderColumn = 3;
+}
+
 void MainWindow::setupShortcuts()
 {
+    auto *toolbar = ui->fileToolBar;
+    auto *open = toolbar->addAction(tr("Open"), this, &MainWindow::on_actionOpen_triggered);
+    open->setToolTip(tr("Open Touchstone files (%1)").arg(QKeySequence(QKeySequence::Open).toString(QKeySequence::NativeText)));
+    auto *save = toolbar->addAction(tr("Save"), this, &MainWindow::onSaveCascadeTriggered);
+    save->setToolTip(tr("Save the cascaded Touchstone result (%1)").arg(QKeySequence(QKeySequence::Save).toString(QKeySequence::NativeText)));
+    auto *differenceShortcut = new QShortcut(QKeySequence(Qt::Key_Minus), ui->tableViewNetworkFiles);
+    differenceShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(differenceShortcut, &QShortcut::activated, this, &MainWindow::createFileDifferences);
+
+    auto *escape = new QShortcut(QKeySequence(Qt::Key_Escape), this);
+    connect(escape, &QShortcut::activated, this, &MainWindow::clearTraceSelection);
+
     auto *openShortcut = new QShortcut(QKeySequence::Open, this);
     connect(openShortcut, &QShortcut::activated, this, &MainWindow::on_actionOpen_triggered);
 
@@ -243,8 +259,8 @@ void MainWindow::setupShortcuts()
 
 void MainWindow::setupModels()
 {
-    m_network_files_model->setColumnCount(6);
-    m_network_files_model->setHorizontalHeaderLabels({"  ", "  ", "File", "fmin", "fmax", "pts"}); //Plot, Color, File, Range
+    m_network_files_model->setColumnCount(7);
+    m_network_files_model->setHorizontalHeaderLabels({"  ", "  ", tr("File"), tr("Folder"), "fmin", "fmax", "pts"});
     connect(m_network_files_model, &QStandardItemModel::itemChanged, this, &MainWindow::onNetworkFilesModelChanged);
 
     m_network_lumped_model->setColumnCount(3);
@@ -263,9 +279,70 @@ void MainWindow::setupViews()
     ui->tableViewNetworkFiles->setDragDropMode(QAbstractItemView::DragOnly);
     ui->tableViewNetworkFiles->setSelectionMode(QAbstractItemView::ExtendedSelection);
     ui->tableViewNetworkFiles->setSelectionBehavior(QAbstractItemView::SelectRows);
+    ui->tableViewNetworkFiles->setEditTriggers(QAbstractItemView::NoEditTriggers);
     ui->tableViewNetworkFiles->setItemDelegate(new SelectionBoldDelegate(ui->tableViewNetworkFiles));
     ui->tableViewNetworkFiles->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
-    setupTableColumns(ui->tableViewNetworkFiles);
+    auto *files = ui->tableViewNetworkFiles;
+    auto *header = files->horizontalHeader();
+    header->setSectionsClickable(true);
+    header->setSortIndicatorShown(false);
+    connect(header, &QHeaderView::sectionClicked, this, [this, header](int column) {
+        if (column != FileColumn && column != FolderColumn) {
+            header->setSortIndicator(m_fileSortColumn, m_fileSortOrder);
+            return;
+        }
+
+        const bool reverse = m_fileSortColumn == column && m_fileSortOrder == Qt::AscendingOrder;
+        m_fileSortColumn = column;
+        m_fileSortOrder = reverse ? Qt::DescendingOrder : Qt::AscendingOrder;
+        header->setSortIndicator(m_fileSortColumn, m_fileSortOrder);
+        header->setSortIndicatorShown(true);
+        sortFileRows();
+    });
+    m_fileVisibilityCheckbox = new QCheckBox(header->viewport());
+    m_fileVisibilityCheckbox->setObjectName(QStringLiteral("fileVisibilityCheckbox"));
+    m_fileVisibilityCheckbox->setAccessibleName(tr("Show or hide all file traces"));
+    m_fileVisibilityCheckbox->setToolTip(m_fileVisibilityCheckbox->accessibleName());
+    m_fileVisibilityCheckbox->setTristate(true);
+    auto positionCheckbox = [this, header] {
+        auto *box = m_fileVisibilityCheckbox;
+        box->resize(box->sizeHint());
+        box->move(header->sectionViewportPosition(0) + (header->sectionSize(0) - box->width()) / 2,
+                  (header->height() - box->height()) / 2);
+    };
+    connect(header, &QHeaderView::geometriesChanged, this, positionCheckbox);
+    connect(header, &QHeaderView::sectionResized, this, positionCheckbox);
+    connect(files->horizontalScrollBar(), &QScrollBar::valueChanged, this, positionCheckbox);
+    connect(m_fileVisibilityCheckbox, &QCheckBox::clicked, this, [this] {
+        // Qt cycles unchecked -> partial -> checked -> unchecked.
+        const auto state = m_fileVisibilityCheckbox->checkState() == Qt::Unchecked
+            ? Qt::Unchecked : Qt::Checked;
+        {
+            QScopedValueRollback bulkChange(m_changingFileVisibility, true);
+            for (int row = 0; row < m_network_files_model->rowCount(); ++row)
+                m_network_files_model->item(row, 0)->setCheckState(state);
+        }
+        updatePlots();
+    });
+    connect(m_network_files_model, &QAbstractItemModel::rowsInserted, this, &MainWindow::updateFileVisibilityCheckbox);
+    connect(m_network_files_model, &QAbstractItemModel::rowsRemoved, this, &MainWindow::updateFileVisibilityCheckbox);
+    setupTableColumns(files);
+    files->setColumnWidth(0, qMax(files->columnWidth(0), m_fileVisibilityCheckbox->sizeHint().width() + 4));
+    positionCheckbox();
+    updateFileVisibilityCheckbox();
+    files->viewport()->installEventFilter(this);
+    ui->widgetGraph->installEventFilter(this);
+    files->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(files, &QWidget::customContextMenuRequested, this, [this, files](const QPoint &pos) {
+        updateFileSelectionOrder();
+        QMenu menu(files);
+        auto *difference = menu.addAction(tr("Create Difference"), this, &MainWindow::createFileDifferences);
+        difference->setEnabled(m_fileSelectionOrder.size() == 2 &&
+            std::all_of(m_fileSelectionOrder.cbegin(), m_fileSelectionOrder.cend(), [](const auto &index) {
+                return index.data(Qt::UserRole).template value<quintptr>() != 0;
+            }));
+        menu.exec(files->viewport()->mapToGlobal(pos));
+    });
 
     ui->tableViewNetworkLumped->setModel(m_network_lumped_model);
     ui->tableViewNetworkLumped->setDragDropMode(QAbstractItemView::DragOnly);
@@ -458,7 +535,7 @@ void MainWindow::populateLumpedNetworkTable()
     m_networks.append(new NetworkLumped(NetworkLumped::NetworkType::RLC_parallel_series));
 
     m_lumpedParameterCount = 0;
-    for (auto network_ptr : qAsConst(m_networks)) {
+    for (auto network_ptr : std::as_const(m_networks)) {
         if (auto lumped = dynamic_cast<NetworkLumped*>(network_ptr)) {
             m_lumpedParameterCount = std::max(m_lumpedParameterCount, lumped->parameterCount());
         }
@@ -468,7 +545,7 @@ void MainWindow::populateLumpedNetworkTable()
 
     m_network_lumped_model->removeRows(0, m_network_lumped_model->rowCount());
 
-    for (auto network_ptr : qAsConst(m_networks)) {
+    for (auto network_ptr : std::as_const(m_networks)) {
         if (dynamic_cast<NetworkLumped*>(network_ptr)) {
             network_ptr->setColor(m_plot_manager->nextColor());
             QList<QStandardItem*> row;
@@ -526,16 +603,18 @@ void MainWindow::processFiles(const QStringList &files, bool autoscale)
             return item;
         };
 
+        const QFileInfo info(network->filePath());
+        auto *folderItem = makeInfoItem(info.absoluteDir().dirName());
+        folderItem->setToolTip(info.absoluteFilePath());
+        row.append(folderItem);
         row.append(makeInfoItem(Network::formatEngineering(network->fmin())));
         row.append(makeInfoItem(Network::formatEngineering(network->fmax())));
-
-        const QVector<double> freqs = network->frequencies();
-        const int freqCount = freqs.size();
-        row.append(makeInfoItem(QString::number(freqCount)));
+        row.append(makeInfoItem(QString::number(network->frequencies().size())));
 
         m_network_files_model->appendRow(row);
         m_networks.append(network);
     }
+    sortFileRows();
     applyPhaseUnwrapSetting(ui->checkBoxPhaseUnwrap->isChecked());
     m_plot_manager->setNetworks(m_networks);
     updatePlots();
@@ -681,7 +760,7 @@ void MainWindow::initializeFrequencyControls(bool freqSpecified, double fmin, do
         int detectedPoints = 0;
         bool anyFrequencies = false;
 
-        for (Network* network : qAsConst(m_networks)) {
+        for (Network* network : std::as_const(m_networks)) {
             if (!network)
                 continue;
 
@@ -772,46 +851,6 @@ void MainWindow::onNetworkDropped(Network* network, int row, const QModelIndex& 
     updateCascadeStatusIcons();
 }
 
-void MainWindow::onGraphSelectionChanged(QCPAbstractPlottable *plottable,
-                                        int, QMouseEvent *)
-{
-    m_lastSelectionOrigin = SelectionOrigin::Graph;
-
-    if (!plottable)
-        return;
-
-    quintptr ptrVal = plottable->property("network_ptr").value<quintptr>();
-    Network *network = reinterpret_cast<Network *>(ptrVal);
-    if (!network || network == m_cascade)
-        return;
-
-    auto selectInView = [network](NetworkItemModel *model, QTableView *view) {
-        if (!model || !view)
-            return;
-
-        if (QItemSelectionModel *selectionModel = view->selectionModel()) {
-            QSignalBlocker blocker(selectionModel);
-            selectionModel->clearSelection();
-            for (int r = 0; r < model->rowCount(); ++r) {
-                QStandardItem *item = model->item(r, 0);
-                if (!item)
-                    continue;
-                quintptr val = item->data(Qt::UserRole).value<quintptr>();
-                if (reinterpret_cast<Network *>(val) == network) {
-                    QModelIndex idx = model->index(r, 0);
-                    selectionModel->select(idx, QItemSelectionModel::Select | QItemSelectionModel::Rows);
-                    view->scrollTo(idx);
-                    break;
-                }
-            }
-        }
-    };
-
-    selectInView(m_network_files_model, ui->tableViewNetworkFiles);
-    selectInView(m_network_lumped_model, ui->tableViewNetworkLumped);
-    selectInView(m_network_cascade_model, ui->tableViewCascade);
-}
-
 void MainWindow::updatePlots()
 {
     QStringList checked_sparams;
@@ -838,11 +877,13 @@ void MainWindow::updatePlots()
         type = PlotType::Smith;
 
     m_plot_manager->updatePlots(checked_sparams, type);
+    syncDifferenceRows();
+    updateFileVisibilityCheckbox();
 }
 
 void MainWindow::applyPhaseUnwrapSetting(bool unwrap)
 {
-    for (Network* network : qAsConst(m_networks)) {
+    for (Network* network : std::as_const(m_networks)) {
         if (network)
             network->setUnwrapPhase(unwrap);
     }
@@ -958,16 +999,40 @@ QString MainWindow::iconResourceForNetwork(const Network* network) const
 }
 
 
+void MainWindow::updateFileVisibilityCheckbox()
+{
+    int checked = 0;
+    const int count = m_network_files_model->rowCount();
+    for (int row = 0; row < count; ++row)
+        checked += m_network_files_model->item(row, 0)->checkState() == Qt::Checked;
+    m_fileVisibilityCheckbox->setEnabled(count > 0);
+    m_fileVisibilityCheckbox->setCheckState(checked == 0 ? Qt::Unchecked
+        : checked == count ? Qt::Checked : Qt::PartiallyChecked);
+}
+
 void MainWindow::onNetworkFilesModelChanged(QStandardItem *item)
 {
-    if (item->column() == 0) {
-        quintptr net_ptr_val = item->data(Qt::UserRole).value<quintptr>();
-        Network* network = reinterpret_cast<Network*>(net_ptr_val);
-        if(network) {
-            network->setVisible(item->checkState() == Qt::Checked);
-            updatePlots();
+    if (item->column() != 0)
+        return;
+
+    auto *network = reinterpret_cast<Network *>(item->data(Qt::UserRole).value<quintptr>());
+    const bool visible = item->checkState() == Qt::Checked;
+    if (network)
+        network->setVisible(visible);
+    const auto differenceId = item->data(DifferenceRole).value<quintptr>();
+    if (differenceId) {
+        for (int i = 0; i < ui->widgetGraph->graphCount(); ++i) {
+            auto *graph = ui->widgetGraph->graph(i);
+            if (reinterpret_cast<quintptr>(graph) == differenceId && graph->property("math_plot").toBool()) {
+                graph->setProperty("math_plot_enabled", visible);
+                if (!visible)
+                    graph->setSelection(QCPDataSelection());
+                break;
+            }
         }
     }
+    if (!m_changingFileVisibility)
+        updatePlots();
 }
 
 void MainWindow::onNetworkLumpedModelChanged(QStandardItem *item)
@@ -1080,12 +1145,15 @@ void MainWindow::onGraphSelectionChangedByUser()
 {
     m_lastSelectionOrigin = SelectionOrigin::Graph;
 
+    QSet<quintptr> selectedDifferences;
     QSet<Network*> selectedNetworks;
     bool cascadeSelected = false;
     const auto plottables = ui->widgetGraph->selectedPlottables();
     for (QCPAbstractPlottable *plottable : plottables) {
         if (!plottable)
             continue;
+        if (plottable->property("math_plot").toBool())
+            selectedDifferences.insert(reinterpret_cast<quintptr>(plottable));
 
         quintptr ptrVal = plottable->property("network_ptr").value<quintptr>();
         Network* network = reinterpret_cast<Network*>(ptrVal);
@@ -1111,7 +1179,8 @@ void MainWindow::onGraphSelectionChangedByUser()
                     continue;
                 quintptr ptrVal = item->data(Qt::UserRole).value<quintptr>();
                 Network *network = reinterpret_cast<Network*>(ptrVal);
-                if (selectedNetworks.contains(network)) {
+                if (selectedNetworks.contains(network) ||
+                    selectedDifferences.contains(item->data(DifferenceRole).value<quintptr>())) {
                     selModel->select(model->index(row, 0), QItemSelectionModel::Select | QItemSelectionModel::Rows);
                 }
             }
@@ -1121,6 +1190,7 @@ void MainWindow::onGraphSelectionChangedByUser()
     syncSelection(ui->tableViewNetworkFiles, m_network_files_model);
     syncSelection(ui->tableViewNetworkLumped, m_network_lumped_model);
     syncSelection(ui->tableViewCascade, m_network_cascade_model);
+    updateFileSelectionOrder();
 
     if (cascadeSelected) {
         if (QItemSelectionModel *selModel = ui->tableViewCascade->selectionModel()) {
@@ -1134,10 +1204,21 @@ void MainWindow::onGraphSelectionChangedByUser()
     }
 }
 
-void MainWindow::onNetworkFilesSelectionChanged(const QItemSelection &selected, const QItemSelection &deselected)
+void MainWindow::updateFileSelectionOrder()
 {
-    Q_UNUSED(selected);
-    Q_UNUSED(deselected);
+    const auto rows = ui->tableViewNetworkFiles->selectionModel()->selectedRows();
+    m_fileSelectionOrder.removeIf([&rows](const auto &index) {
+        return !index.isValid() || !rows.contains(index);
+    });
+    for (const auto &row : rows) {
+        if (!m_fileSelectionOrder.contains(row))
+            m_fileSelectionOrder.append(row);
+    }
+}
+
+void MainWindow::onNetworkFilesSelectionChanged(const QItemSelection &, const QItemSelection &)
+{
+    updateFileSelectionOrder();
     QWidget *focusWidget = QApplication::focusWidget();
     if ((focusWidget && (focusWidget == ui->tableViewNetworkFiles || ui->tableViewNetworkFiles->isAncestorOf(focusWidget))) ||
         ui->tableViewNetworkFiles->hasFocus() || ui->tableViewNetworkFiles->viewport()->hasFocus()) {
@@ -1279,11 +1360,20 @@ void MainWindow::updateGraphSelectionFromTables()
     collect(ui->tableViewNetworkLumped, m_network_lumped_model);
     collect(ui->tableViewCascade, m_network_cascade_model);
 
-    for (int i = 0; i < ui->widgetGraph->graphCount(); ++i) {
-        QCPGraph *graph = ui->widgetGraph->graph(i);
+    QSet<quintptr> selectedDifferences;
+    for (const auto &row : ui->tableViewNetworkFiles->selectionModel()->selectedRows()) {
+        const auto id = row.data(DifferenceRole).value<quintptr>();
+        if (id)
+            selectedDifferences.insert(id);
+    }
+
+    for (int i = 0; i < ui->widgetGraph->plottableCount(); ++i) {
+        auto *graph = ui->widgetGraph->plottable(i);
         Network *network = reinterpret_cast<Network*>(graph->property("network_ptr").value<quintptr>());
-        if (network && selectedNetworks.contains(network)) {
-            graph->setSelection(QCPDataSelection(graph->data()->dataRange()));
+        if ((network && selectedNetworks.contains(network)) ||
+            selectedDifferences.contains(reinterpret_cast<quintptr>(graph))) {
+            if (auto *data = graph->interface1D())
+                graph->setSelection(QCPDataSelection(QCPDataRange(0, data->dataCount())));
         } else {
             graph->setSelection(QCPDataSelection());
         }
@@ -1406,7 +1496,7 @@ void MainWindow::updateNetworkFrequencySettings(double fmin, double fmax, int po
         }
     }
 
-    for (Network* network : qAsConst(m_networks)) {
+    for (Network* network : std::as_const(m_networks)) {
         if (auto lumped = dynamic_cast<NetworkLumped*>(network)) {
             lumped->setFmin(fmin);
             lumped->setFmax(fmax);
@@ -1549,6 +1639,103 @@ void MainWindow::on_checkBoxS11_checkStateChanged(const Qt::CheckState &arg1)
     updatePlots();
 }
 
+void MainWindow::syncDifferenceRows()
+{
+    QHash<quintptr, QCPGraph *> differences;
+    for (int i = 0; i < ui->widgetGraph->graphCount(); ++i) {
+        auto *graph = ui->widgetGraph->graph(i);
+        if (graph->property("math_plot").toBool())
+            differences.insert(reinterpret_cast<quintptr>(graph), graph);
+    }
+    for (int row = m_network_files_model->rowCount() - 1; row >= 0; --row) {
+        auto *item = m_network_files_model->item(row, 0);
+        const auto id = item->data(DifferenceRole).value<quintptr>();
+        if (!id)
+            continue;
+        if (auto *graph = differences.take(id))
+            m_network_files_model->item(row, 2)->setText(graph->name());
+        else
+            m_network_files_model->removeRow(row);
+    }
+    const bool rowsAdded = !differences.isEmpty();
+    for (int i = 0; i < ui->widgetGraph->graphCount(); ++i) {
+        auto *graph = ui->widgetGraph->graph(i);
+        const auto id = reinterpret_cast<quintptr>(graph);
+        if (!differences.contains(id))
+            continue;
+        auto *check = new QStandardItem;
+        check->setCheckable(true);
+        check->setCheckState(graph->visible() ? Qt::Checked : Qt::Unchecked);
+        check->setData(QVariant::fromValue(id), DifferenceRole);
+        auto *color = new QStandardItem;
+        color->setBackground(graph->pen().color());
+        auto *name = new QStandardItem(graph->name());
+        name->setEditable(false);
+        QStringList sourcePaths;
+        for (const auto &source : graph->property("math_plot_source_meta").toList()) {
+            auto *network = reinterpret_cast<Network *>(
+                source.toMap().value("network_ptr").value<quintptr>());
+            if (m_networks.contains(network)) {
+                if (auto *file = qobject_cast<NetworkFile *>(network))
+                    sourcePaths.append(QFileInfo(file->filePath()).absoluteFilePath());
+            }
+        }
+        if (sourcePaths.size() == 2)
+            name->setToolTip(sourcePaths.join(QStringLiteral(" - ")));
+        m_network_files_model->appendRow({check, color, name});
+    }
+    if (rowsAdded)
+        sortFileRows();
+    m_fileSelectionOrder.removeIf([](const auto &index) { return !index.isValid(); });
+    updateNetworkTablesGeometry();
+}
+
+void MainWindow::sortFileRows()
+{
+    if (m_fileSortColumn >= 0)
+        m_network_files_model->sort(m_fileSortColumn, m_fileSortOrder);
+}
+
+void MainWindow::createFileDifferences()
+{
+    updateFileSelectionOrder();
+    if (m_fileSelectionOrder.size() != 2)
+        return;
+    const auto first = m_fileSelectionOrder.at(0).data(Qt::UserRole).value<quintptr>();
+    const auto second = m_fileSelectionOrder.at(1).data(Qt::UserRole).value<quintptr>();
+    if (!first || !second)
+        return;
+
+    QHash<QString, QCPGraph *> secondGraphs;
+    QList<QCPGraph *> firstGraphs;
+    for (int i = 0; i < ui->widgetGraph->graphCount(); ++i) {
+        auto *graph = ui->widgetGraph->graph(i);
+        if (!graph->visible() || graph->property("math_plot").toBool())
+            continue;
+        const auto network = graph->property("network_ptr").value<quintptr>();
+        if (network == first)
+            firstGraphs.append(graph);
+        if (network == second)
+            secondGraphs.insert(graph->property("sparam_key").toString(), graph);
+    }
+    for (auto *graph : firstGraphs) {
+        if (auto *other = secondGraphs.value(graph->property("sparam_key").toString()))
+            m_plot_manager->createMathPlot(graph, other);
+    }
+    syncDifferenceRows();
+}
+
+void MainWindow::clearTraceSelection()
+{
+    m_fileSelectionOrder.clear();
+    for (auto *view : {ui->tableViewNetworkFiles, ui->tableViewNetworkLumped, ui->tableViewCascade}) {
+        const QSignalBlocker blocker(view->selectionModel());
+        view->clearSelection();
+    }
+    ui->widgetGraph->deselectAll();
+    m_plot_manager->selectionChanged();
+}
+
 void MainWindow::keyPressEvent(QKeyEvent *event)
 {
     if (event->key() == Qt::Key_Delete) {
@@ -1565,11 +1752,16 @@ void MainWindow::keyPressEvent(QKeyEvent *event)
             return view->hasFocus() || view->viewport()->hasFocus();
         };
 
-        bool graphContext = (focusWidget == ui->widgetGraph || (ui->widgetGraph && ui->widgetGraph->isAncestorOf(focusWidget)) ||
-                             m_lastSelectionOrigin == SelectionOrigin::Graph);
-        bool filesContext = viewHasFocus(ui->tableViewNetworkFiles) || m_lastSelectionOrigin == SelectionOrigin::Files;
-        bool lumpedContext = viewHasFocus(ui->tableViewNetworkLumped) || m_lastSelectionOrigin == SelectionOrigin::Lumped;
-        bool cascadeContext = viewHasFocus(ui->tableViewCascade) || m_lastSelectionOrigin == SelectionOrigin::Cascade;
+        const bool focusInTable = viewHasFocus(ui->tableViewNetworkFiles) ||
+            viewHasFocus(ui->tableViewNetworkLumped) || viewHasFocus(ui->tableViewCascade);
+        const bool graphContext = !focusInTable &&
+            (focusWidget == ui->widgetGraph || m_lastSelectionOrigin == SelectionOrigin::Graph);
+        bool filesContext = viewHasFocus(ui->tableViewNetworkFiles) ||
+            (!focusInTable && !graphContext && m_lastSelectionOrigin == SelectionOrigin::Files);
+        bool lumpedContext = viewHasFocus(ui->tableViewNetworkLumped) ||
+            (!focusInTable && !graphContext && m_lastSelectionOrigin == SelectionOrigin::Lumped);
+        bool cascadeContext = viewHasFocus(ui->tableViewCascade) ||
+            (!focusInTable && !graphContext && m_lastSelectionOrigin == SelectionOrigin::Cascade);
 
         bool plotsNeedUpdate = false;
         bool networksChanged = false;
@@ -1593,7 +1785,8 @@ void MainWindow::keyPressEvent(QKeyEvent *event)
         };
 
         if (graphContext) {
-            m_plot_manager->removeSelectedMathPlots();
+            if (m_plot_manager->removeSelectedMathPlots())
+                plotsNeedUpdate = true;
             const auto plottables = ui->widgetGraph->selectedPlottables();
             QSet<Network*> networksToHide;
             bool cascadeGraphSelected = false;
@@ -1611,7 +1804,7 @@ void MainWindow::keyPressEvent(QKeyEvent *event)
                 networksToHide.insert(network);
             }
 
-            for (Network *network : qAsConst(networksToHide)) {
+            for (Network *network : std::as_const(networksToHide)) {
                 if (!network)
                     continue;
                 network->setVisible(false);
@@ -1634,6 +1827,7 @@ void MainWindow::keyPressEvent(QKeyEvent *event)
         }
 
         if (filesContext && ui->tableViewNetworkFiles->selectionModel()) {
+            const QSignalBlocker blocker(ui->tableViewNetworkFiles->selectionModel());
             QModelIndexList selectedRows = ui->tableViewNetworkFiles->selectionModel()->selectedRows();
             if (!selectedRows.isEmpty()) {
                 std::sort(selectedRows.begin(), selectedRows.end(),
@@ -1645,8 +1839,17 @@ void MainWindow::keyPressEvent(QKeyEvent *event)
                         continue;
                     quintptr ptrVal = item->data(Qt::UserRole).value<quintptr>();
                     Network *network = reinterpret_cast<Network*>(ptrVal);
-                    if (!network)
+                    if (!network) {
+                        const auto id = item->data(DifferenceRole).value<quintptr>();
+                        for (int i = 0; id && i < ui->widgetGraph->graphCount(); ++i) {
+                            auto *graph = ui->widgetGraph->graph(i);
+                            if (reinterpret_cast<quintptr>(graph) == id && graph->property("math_plot").toBool()) {
+                                plotsNeedUpdate |= m_plot_manager->removeMathPlot(graph);
+                                break;
+                            }
+                        }
                         continue;
+                    }
 
                     m_network_files_model->removeRow(index.row());
                     m_networks.removeOne(network);
@@ -1720,9 +1923,18 @@ void MainWindow::keyPressEvent(QKeyEvent *event)
 
         event->accept();
         return;
-    } else if (event->key() == Qt::Key_Minus)
-    {
-        m_plot_manager->createMathPlot();
+    } else if (event->key() == Qt::Key_Minus) {
+        auto *files = ui->tableViewNetworkFiles;
+        auto *focus = QApplication::focusWidget();
+        if (focus == files || (focus && files->isAncestorOf(focus)) ||
+            (focus != ui->widgetGraph && m_lastSelectionOrigin == SelectionOrigin::Files))
+            createFileDifferences();
+        else {
+            m_plot_manager->createMathPlot();
+            syncDifferenceRows();
+        }
+        event->accept();
+        return;
     }
     QMainWindow::keyPressEvent(event);
 }
@@ -1921,6 +2133,26 @@ void MainWindow::on_lineEditMouseWheelMult_editingFinished()
 
 bool MainWindow::eventFilter(QObject *obj, QEvent *event)
 {
+    if (obj == ui->widgetGraph) {
+        if (event->type() == QEvent::MouseButtonPress) {
+            m_plotPressPosition = static_cast<QMouseEvent *>(event)->position().toPoint();
+        } else if (event->type() == QEvent::MouseButtonRelease) {
+            const auto *mouse = static_cast<QMouseEvent *>(event);
+            const auto pos = mouse->position().toPoint();
+            auto *plot = ui->widgetGraph;
+            if (mouse->button() == Qt::LeftButton && mouse->modifiers() == Qt::NoModifier &&
+                (pos - m_plotPressPosition).manhattanLength() < QApplication::startDragDistance() &&
+                plot->axisRect()->rect().contains(pos) && !(plot->legend->visible() && plot->legend->rect().contains(pos)) &&
+                !plot->plottableAt(pos, true) && !plot->itemAt(pos))
+                clearTraceSelection();
+        }
+    }
+    if (obj == ui->tableViewNetworkFiles->viewport() && event->type() == QEvent::MouseButtonPress) {
+        const auto *mouse = static_cast<QMouseEvent *>(event);
+        if (mouse->button() == Qt::LeftButton &&
+            !ui->tableViewNetworkFiles->indexAt(mouse->position().toPoint()).isValid())
+            clearTraceSelection();
+    }
     if (event->type() == QEvent::Wheel) {
         if (obj == ui->lineEditMouseWheelMult)
             return true;

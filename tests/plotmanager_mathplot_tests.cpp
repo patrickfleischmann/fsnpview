@@ -114,7 +114,7 @@ static bool computeDifference(QCPGraph *graph1, QCPGraph *graph2,
         auto data = graph->data();
         if (data->isEmpty())
             return false;
-        auto it = data->findBegin(key);
+        auto it = data->findBegin(key, false);
         if (it == data->constBegin())
         {
             if (qFuzzyCompare(it->key, key))
@@ -195,7 +195,7 @@ int main(int argc, char **argv)
 
     QVector<double> freq{1.0, 2.0, 3.0};
     MathPlotTestNetwork netA(QStringLiteral("netA"), freq, QVector<double>{0.1, 0.2, 0.3});
-    MathPlotTestNetwork netB(QStringLiteral("netB"), freq, QVector<double>{0.05, 0.15, 0.25});
+    MathPlotTestNetwork netB(QStringLiteral("netB"), {1.5, 2.5, 3.5}, QVector<double>{0.05, 0.15, 0.25});
 
     QCustomPlot plot;
     PlotManager manager(&plot);
@@ -217,8 +217,10 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    graphA->setSelection(QCPDataSelection(graphA->data()->dataRange()));
     graphB->setSelection(QCPDataSelection(graphB->data()->dataRange()));
+    manager.selectionChanged();
+    graphA->setSelection(QCPDataSelection(graphA->data()->dataRange()));
+    manager.selectionChanged();
 
     manager.createMathPlot();
 
@@ -292,7 +294,10 @@ int main(int argc, char **argv)
         return true;
     };
 
-    if (!verifyMathGraph(mathGraph->property("math_plot_sources").toStringList()))
+    if (mathGraph->property("math_plot_sources").toStringList() !=
+            QStringList{QStringLiteral("netB_s21"), QStringLiteral("netA_s21")} ||
+        mathGraph->data()->size() != 4 ||
+        !verifyMathGraph(mathGraph->property("math_plot_sources").toStringList()))
         return 1;
 
     netA.setValues(QVector<double>{0.2, 0.3, 0.4});
@@ -345,14 +350,22 @@ int main(int argc, char **argv)
 
     QStringList renamedSources = mathGraph->property("math_plot_sources").toStringList();
     if (renamedSources.size() != 2 ||
-        renamedSources.at(0) != QStringLiteral("netA_mod_s21") ||
-        renamedSources.at(1) != QStringLiteral("netB_s21"))
+        renamedSources.at(0) != QStringLiteral("netB_s21") ||
+        renamedSources.at(1) != QStringLiteral("netA_mod_s21"))
     {
         std::cerr << "Math plot sources not updated after rename" << std::endl;
         return 1;
     }
 
     if (!verifyMathGraph(renamedSources))
+        return 1;
+
+    netA.setVisible(false);
+    manager.updatePlots({QStringLiteral("s21")}, PlotType::Magnitude);
+    if (!mathGraph->visible() || mathGraph->data()->isEmpty())
+        return 1;
+    manager.setNetworks({&netB});
+    if (plot.graphCount() != 1)
         return 1;
 
     std::cout << "Math plot update test passed." << std::endl;

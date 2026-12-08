@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <limits>
 #include <cmath>
+#include <utility>
 #include <QSharedPointer>
 #include <QLocale>
 #include <QApplication>
@@ -191,6 +192,19 @@ PlotManager::PlotManager(QCustomPlot* plot, QObject *parent)
 
 void PlotManager::setNetworks(const QList<Network*>& networks)
 {
+    if (m_plot) {
+        for (int index = m_plot->graphCount() - 1; index >= 0; --index) {
+            auto *graph = m_plot->graph(index);
+            for (const auto &source : graph->property("math_plot_source_meta").toList()) {
+                auto *network = reinterpret_cast<Network *>(
+                    source.toMap().value("network_ptr").value<quintptr>());
+                if (m_networks.contains(network) && !networks.contains(network)) {
+                    removeMathPlot(graph);
+                    break;
+                }
+            }
+        }
+    }
     m_networks = networks;
 }
 
@@ -334,7 +348,7 @@ QCPGraph *PlotManager::firstGraph() const
 {
     for (int i = 0; i < m_plot->plottableCount(); ++i)
     {
-        if (QCPGraph *graph = qobject_cast<QCPGraph*>(m_plot->plottable(i)))
+        if (QCPGraph *graph = qobject_cast<QCPGraph*>(m_plot->plottable(i)); graph && graph->visible())
             return graph;
     }
     return nullptr;
@@ -397,7 +411,7 @@ bool PlotManager::computeMathPlotData(QCPGraph *graph1, QCPGraph *graph2,
         auto data = graph->data();
         if (data->isEmpty())
             return false;
-        auto it = data->findBegin(key);
+        auto it = data->findBegin(key, false);
         if (it == data->constBegin())
         {
             if (qFuzzyCompare(it->key, key))
@@ -458,7 +472,7 @@ void PlotManager::updateMathPlots()
     if (!m_plot)
         return;
 
-    QList<QCPAbstractPlottable*> toRemove;
+    QList<QCPGraph *> toRemove;
 
     auto metaForGraph = [](QCPGraph *graph) -> QVariantMap
     {
@@ -504,6 +518,18 @@ void PlotManager::updateMathPlots()
         if (!mathGraph)
             continue;
         if (!mathGraph->property("math_plot").toBool())
+            continue;
+
+        const bool visible = mathGraph->property("math_plot_enabled").toBool() &&
+            mathGraph->property("math_plot_type").toInt() == static_cast<int>(m_currentPlotType);
+        if (mathGraph->visible() != visible) {
+            mathGraph->setVisible(visible);
+            if (visible)
+                mathGraph->addToLegend();
+            else
+                mathGraph->removeFromLegend();
+        }
+        if (mathGraph->property("math_plot_type").toInt() != static_cast<int>(m_currentPlotType))
             continue;
 
         QVector<QCPGraph*> resolvedGraphs;
@@ -553,7 +579,8 @@ void PlotManager::updateMathPlots()
 
         if (resolvedGraphs.size() != 2)
         {
-            toRemove.append(mathGraph);
+            if (!hasNetworkSources)
+                toRemove.append(mathGraph);
             continue;
         }
 
@@ -573,11 +600,8 @@ void PlotManager::updateMathPlots()
         }
     }
 
-    for (QCPAbstractPlottable *pl : toRemove)
-    {
-        if (pl)
-            m_plot->removePlottable(pl);
-    }
+    for (auto *graph : toRemove)
+        removeMathPlot(graph);
 }
 
 void PlotManager::updatePlots(const QStringList& sparams, PlotType type)
@@ -775,7 +799,7 @@ void PlotManager::updatePlots(const QStringList& sparams, PlotType type)
     }
 
     // Build list of required graphs from individual networks
-    for (auto network : qAsConst(m_networks)) {
+    for (auto network : std::as_const(m_networks)) {
         if (network->isVisible()) {
             for (const auto& sparam : sparams) {
                 QString graph_name = network->name() + "_" + sparam + suffix;
@@ -860,7 +884,7 @@ void PlotManager::updatePlots(const QStringList& sparams, PlotType type)
     for (const auto& sparam : sparams) {
 
         // Individual networks
-        for (auto network : qAsConst(m_networks)) {
+        for (auto network : std::as_const(m_networks)) {
             if (!network->isVisible())
                 continue;
 
@@ -1142,7 +1166,7 @@ void PlotManager::autoscale()
         m_plot->xAxis->setRange(-1.05, 1.05);
         m_plot->yAxis->setRange(-1.05, 1.05);
     } else {
-        m_plot->rescaleAxes();
+        m_plot->rescaleAxes(true);
     }
     m_plot->replot();
 }
@@ -1219,7 +1243,7 @@ void PlotManager::setCursorAVisible(bool visible)
                                           m_plot->yAxis->range().center());
         }
     }
-    updateTracers();
+    retargetMarkers();
     m_plot->replot();
 }
 
@@ -1287,7 +1311,7 @@ void PlotManager::setCursorBVisible(bool visible)
                                           m_plot->yAxis->range().center());
         }
     }
-    updateTracers();
+    retargetMarkers();
     m_plot->replot();
 }
 
@@ -1594,7 +1618,7 @@ double PlotManager::markerValue(const QCPItemTracer *tracer) const
         return std::numeric_limits<double>::quiet_NaN();
     }
 
-    if (const QCPGraph *graph = tracer->graph())
+    if (tracer->graph())
         return tracer->graphKey();
 
     return tracer->position->coords().x();
@@ -1963,35 +1987,37 @@ void PlotManager::createMathPlot()
         return;
 
     QVector<QCPGraph*> selectedGraphs;
-    const auto selected = m_plot->selectedPlottables();
-    for (QCPAbstractPlottable *pl : selected)
+    refreshSelectionOrder();
+    for (const auto &entry : std::as_const(m_selectionOrder))
     {
-        if (!pl)
-            continue;
+        auto *pl = entry.data();
         if (pl->property("math_plot").toBool())
             continue;
         if (QCPGraph *graph = qobject_cast<QCPGraph*>(pl))
             selectedGraphs.append(graph);
     }
 
-    if (selectedGraphs.size() != 2)
-        return;
+    if (selectedGraphs.size() == 2)
+        createMathPlot(selectedGraphs.at(0), selectedGraphs.at(1));
+}
 
-    QCPGraph *graph1 = selectedGraphs.at(0);
-    QCPGraph *graph2 = selectedGraphs.at(1);
+bool PlotManager::createMathPlot(QCPGraph *graph1, QCPGraph *graph2)
+{
 
     QVector<double> x;
     QVector<double> y;
-    if (!computeMathPlotData(graph1, graph2, x, y) || x.isEmpty())
-        return;
+    if (!computeMathPlotData(graph1, graph2, x, y))
+        return false;
 
     if (QCPAbstractPlottable *pl = plot(x, y, QPen(Qt::red),
                                         QStringLiteral("%1 - %2").arg(graph1->name()).arg(graph2->name()),
-                                        nullptr, PlotType::Magnitude))
+                                        nullptr, m_currentPlotType))
     {
         if (QCPGraph *mathGraph = qobject_cast<QCPGraph*>(pl))
         {
             mathGraph->setProperty("math_plot", true);
+            mathGraph->setProperty("math_plot_enabled", true);
+            mathGraph->setProperty("math_plot_type", static_cast<int>(m_currentPlotType));
             QStringList sources{graph1->name(), graph2->name()};
             mathGraph->setProperty("math_plot_sources", sources);
             QVariantList sourceMeta;
@@ -2012,6 +2038,22 @@ void PlotManager::createMathPlot()
     }
 
     m_plot->replot();
+    return true;
+}
+
+bool PlotManager::removeMathPlot(QCPGraph *graph)
+{
+    if (!graph || !graph->property("math_plot").toBool())
+        return false;
+    for (auto *tracer : {mTracerA, mTracerB}) {
+        if (tracer && tracer->graph() == graph) {
+            const double key = tracer->graphKey();
+            tracer->setGraph(nullptr);
+            tracer->position->setType(QCPItemPosition::ptPlotCoords);
+            tracer->position->setCoords(key, m_plot->yAxis->range().center());
+        }
+    }
+    return m_plot->removeGraph(graph);
 }
 
 bool PlotManager::removeSelectedMathPlots()
@@ -2022,16 +2064,8 @@ bool PlotManager::removeSelectedMathPlots()
     const auto selected = m_plot->selectedPlottables();
     bool removed = false;
 
-    for (QCPAbstractPlottable *pl : selected)
-    {
-        if (!pl)
-            continue;
-        if (pl->property("math_plot").toBool())
-        {
-            m_plot->removePlottable(pl);
-            removed = true;
-        }
-    }
+    for (auto *plottable : selected)
+        removed |= removeMathPlot(qobject_cast<QCPGraph *>(plottable));
 
     if (removed)
         m_plot->replot();
@@ -2039,10 +2073,65 @@ bool PlotManager::removeSelectedMathPlots()
     return removed;
 }
 
+void PlotManager::refreshSelectionOrder()
+{
+    m_selectionOrder.removeIf([](const auto &entry) {
+        return !entry || !entry->selected() || !entry->visible();
+    });
+    for (auto *plottable : m_plot->selectedPlottables()) {
+        if (plottable->visible() && !m_selectionOrder.contains(plottable))
+            m_selectionOrder.append(plottable);
+    }
+}
+
+void PlotManager::retargetMarkers()
+{
+    QCPGraph *graph = nullptr;
+    QCPCurve *curve = nullptr;
+    for (auto it = m_selectionOrder.crbegin(); it != m_selectionOrder.crend(); ++it) {
+        if (m_currentPlotType == PlotType::Smith) {
+            curve = qobject_cast<QCPCurve *>(it->data());
+            if (m_curveFreqs.contains(curve))
+                break;
+            curve = nullptr;
+        } else if ((graph = qobject_cast<QCPGraph *>(it->data()))) {
+            break;
+        }
+    }
+
+    if (!graph && m_currentPlotType != PlotType::Smith)
+        graph = firstGraph();
+    if (!curve && m_currentPlotType == PlotType::Smith)
+        curve = firstSmithCurve();
+
+    for (auto *tracer : {mTracerA, mTracerB}) {
+        if (!tracer || !tracer->visible())
+            continue;
+        if (m_currentPlotType == PlotType::Smith) {
+            if (!curve || m_tracerCurves.value(tracer) == curve)
+                continue;
+            const double frequency = markerValue(tracer);
+            m_tracerCurves[tracer] = curve;
+            setSmithMarkerFrequency(tracer, frequency);
+        } else if (tracer->graph() != graph) {
+            const double key = markerValue(tracer);
+            tracer->setGraph(graph);
+            if (graph)
+                tracer->setGraphKey(key);
+            else
+                setCartesianMarkerValue(tracer, key);
+        }
+    }
+    updateTracers();
+}
+
 void PlotManager::selectionChanged()
 {
     if (!m_plot)
         return;
+
+    refreshSelectionOrder();
+    retargetMarkers();
 
     constexpr double selectionWidthIncrease = 2.0;
     const QColor defaultSelectionColor(80, 80, 255);
@@ -2053,7 +2142,7 @@ void PlotManager::selectionChanged()
             continue;
 
         QPen pen = pl->pen();
-        QPen basePen = pen;
+        QPen basePen = pl->property("math_plot").toBool() ? QPen(Qt::red) : pen;
         double baseWidth = basePen.widthF();
 
         Network *network = nullptr;

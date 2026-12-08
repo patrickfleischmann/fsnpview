@@ -78,6 +78,9 @@
          <number>2</number>
         </property>
         <item>
+         <widget class="QToolBar" name="fileToolBar"/>
+        </item>
+        <item>
          <widget class="QSplitter" name="splitter_3">
           <property name="orientation">
            <enum>Qt::Orientation::Vertical</enum>
@@ -468,6 +471,28 @@
              <widget class="QCheckBox" name="checkBoxLegend">
               <property name="text">
                <string>Legend</string>
+              </property>
+             </widget>
+            </item>
+            <item>
+             <widget class="QPushButton" name="pushButtonAutoscale">
+              <property name="styleSheet">
+               <string notr="true">QPushButton {
+    background-color: #d4d4d4;
+    color: #222222;
+    border: 1px solid #858585;
+    border-radius: 3px;
+    padding: 2px 6px;
+}
+QPushButton:hover { background-color: #c7c7c7; }
+QPushButton:pressed { background-color: #b5b5b5; }
+QPushButton:focus { border-color: #3e3e3e; }</string>
+              </property>
+              <property name="text">
+               <string>Autoscale</string>
+              </property>
+              <property name="toolTip">
+               <string>Fit the plot axes to the visible traces</string>
               </property>
              </widget>
             </item>

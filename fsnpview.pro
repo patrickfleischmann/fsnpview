@@ -74,8 +74,10 @@ win32 {
     #INCLUDEPATH += C:\home\projekte\Qt\eigen-3.4.0
     release {
        # QMAKE_POST_LINK = windeployqt --compiler-runtime --release "C:\home\projekte\Qt\fsnpview\build\fsnpview"
-        DESTDIR = $$PWD/bin
-        QMAKE_POST_LINK +=  windeployqt --compiler-runtime --release $$shell_path($$DESTDIR/$${TARGET}.exe) $$escape_expand(\n\t)
+        isEmpty(DESTDIR): DESTDIR = $$PWD/bin
+        # The Qt Widgets release does not use the DirectX Shader Compiler.
+        versionAtLeast(QT_VERSION, 6.9.0): WINDEPLOYQT_FLAGS += --no-system-dxc-compiler
+        QMAKE_POST_LINK += windeployqt --compiler-runtime --release $$WINDEPLOYQT_FLAGS $$shell_path($$DESTDIR/$${TARGET}.exe) $$escape_expand(\n\t)
         RC_ICONS = fsnpview.ico
     }
 }

@@ -65,6 +65,7 @@ QT_QPA_PLATFORM=offscreen ./plotmanager_selection_tests
 QT_QPA_PLATFORM=offscreen ./plotmanager_mathplot_tests
 QT_QPA_PLATFORM=offscreen ./plotmanager_tdr_marker_tests
 QT_QPA_PLATFORM=offscreen ./cascade_wheel_tests
+QT_QPA_PLATFORM=offscreen ./file_list_tests
 QT_QPA_PLATFORM=offscreen ./plotsettingsdialog_tests
 
 run_regression_test

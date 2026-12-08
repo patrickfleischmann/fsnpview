@@ -1,6 +1,8 @@
 #ifndef MAINWINDOW_H
 #define MAINWINDOW_H
 
+#include <QCheckBox>
+#include <QPersistentModelIndex>
 #include <QMainWindow>
 #include <QVector>
 #include <QColor>
@@ -88,7 +90,6 @@ private slots:
     void onNetworkCascadeModelChanged(QStandardItem *item);
 
     void onNetworkDropped(Network* network, int row, const QModelIndex& parent);
-    void onGraphSelectionChanged(QCPAbstractPlottable *plottable, int dataIndex, QMouseEvent *event);
     void onGraphSelectionChangedByUser();
     void onNetworkFilesSelectionChanged(const QItemSelection &selected, const QItemSelection &deselected);
     void onNetworkLumpedSelectionChanged(const QItemSelection &selected, const QItemSelection &deselected);
@@ -105,6 +106,18 @@ private:
     void setupModels();
     void setupViews();
     void setupShortcuts();
+    void updateFileVisibilityCheckbox();
+    void updateFileSelectionOrder();
+    void sortFileRows();
+    void syncDifferenceRows();
+    void createFileDifferences();
+    void clearTraceSelection();
+    QCheckBox *m_fileVisibilityCheckbox = nullptr;
+    QList<QPersistentModelIndex> m_fileSelectionOrder;
+    int m_fileSortColumn = -1;
+    Qt::SortOrder m_fileSortOrder = Qt::AscendingOrder;
+    bool m_changingFileVisibility = false;
+    QPoint m_plotPressPosition;
     void setupTableColumns(QTableView* view);
     void updateNetworkTablesGeometry();
     int adjustTableViewToContents(QTableView* view);

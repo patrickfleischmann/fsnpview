@@ -2,6 +2,7 @@
 #define PLOTMANAGER_H
 
 #include <QObject>
+#include <QPointer>
 #include <QVector>
 #include <QList>
 #include <QColor>
@@ -50,13 +51,18 @@ public slots:
     void setCursorAVisible(bool visible);
     void setCursorBVisible(bool visible);
     void createMathPlot();
+    bool createMathPlot(QCPGraph *first, QCPGraph *second);
     bool removeSelectedMathPlots();
+    bool removeMathPlot(QCPGraph *graph);
     void selectionChanged();
     void keepAspectRatio();
     void handleAxisRangeChanged(const QCPRange &newRange);
     void handleBeforeReplot();
 
 private:
+    QList<QPointer<QCPAbstractPlottable>> m_selectionOrder;
+    void refreshSelectionOrder();
+    void retargetMarkers();
     void updateGateMarkers();
     QCPItemStraightLine *m_gateStartLine = nullptr;
     QCPItemStraightLine *m_gateStopLine = nullptr;
