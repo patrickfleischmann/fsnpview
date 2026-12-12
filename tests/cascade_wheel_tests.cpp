@@ -80,6 +80,72 @@ int main(int argc, char **argv)
     if (lumpedView->model()->index(0, ColumnFirstParameterValue).data().toString() != QStringLiteral("50"))
         return 1;
 
+    auto *lumpedAll = lumpedView->findChild<QCheckBox *>("lumpedVisibilityCheckbox");
+    auto *cascadeAll = cascadeView->findChild<QCheckBox *>("cascadeVisibilityCheckbox");
+    auto *plot = window.findChild<QCustomPlot *>("widgetGraph");
+    if (!lumpedAll || !cascadeAll || !plot || !lumpedAll->isEnabled() ||
+            lumpedAll->checkState() != Qt::Unchecked || cascadeAll->isEnabled()) {
+        std::cerr << "Unexpected visibility header states at startup\n";
+        return 1;
+    }
+    auto *lumpedModel = lumpedView->model();
+    lumpedModel->setData(lumpedModel->index(0, 0), Qt::Checked, Qt::CheckStateRole);
+    if (lumpedAll->checkState() != Qt::PartiallyChecked || plot->graphCount() != 1) {
+        std::cerr << "A single visible lumped element should produce a mixed header state\n";
+        return 1;
+    }
+    lumpedAll->click();
+    if (lumpedAll->checkState() != Qt::Checked || plot->graphCount() != lumpedModel->rowCount()) {
+        std::cerr << "The lumped header should show all lumped element traces\n";
+        return 1;
+    }
+
+    auto *firstStage = new NetworkLumped(NetworkLumped::NetworkType::R_series, {50.0});
+    auto *secondStage = new NetworkLumped(NetworkLumped::NetworkType::R_shunt, {50.0});
+    secondStage->setActive(false);
+    window.addNetworkToCascade(firstStage);
+    window.addNetworkToCascade(secondStage);
+    if (!cascadeAll->isEnabled() || cascadeAll->checkState() != Qt::PartiallyChecked) {
+        std::cerr << "The cascade header should reflect active and inactive stages\n";
+        return 1;
+    }
+    cascadeAll->click();
+    if (cascadeAll->checkState() != Qt::Checked || !firstStage->isActive() || !secondStage->isActive() ||
+            plot->graphCount() != lumpedModel->rowCount() + 1) {
+        std::cerr << "The cascade header should enable every stage and show the cascade trace\n";
+        return 1;
+    }
+    lumpedAll->click();
+    if (lumpedAll->checkState() != Qt::Unchecked || plot->graphCount() != 1) {
+        std::cerr << "Hiding lumped element traces should leave the cascade trace visible\n";
+        return 1;
+    }
+    cascadeAll->click();
+    if (cascadeAll->checkState() != Qt::Unchecked || firstStage->isActive() || secondStage->isActive() ||
+            plot->graphCount() != 0) {
+        std::cerr << "Hiding the cascade trace should disable every stage\n";
+        return 1;
+    }
+    lumpedAll->click();
+    if (lumpedAll->checkState() != Qt::PartiallyChecked || plot->graphCount() != 1 ||
+            lumpedModel->index(0, 0).data(Qt::CheckStateRole).toInt() != Qt::Checked) {
+        std::cerr << "The lumped header should restore the previously checked rows\n";
+        return 1;
+    }
+    cascadeAll->click();
+    if (cascadeAll->checkState() != Qt::PartiallyChecked || !firstStage->isActive() ||
+            secondStage->isActive() || plot->graphCount() != 2) {
+        std::cerr << "The cascade header should restore the previously active stages\n";
+        return 1;
+    }
+    window.clearCascade();
+    if (cascadeAll->isEnabled()) {
+        std::cerr << "The cascade header should be disabled with no stages\n";
+        return 1;
+    }
+    lumpedAll->click();
+    lumpedAll->click();
+
     auto *autoscale = window.findChild<QPushButton *>("pushButtonAutoscale");
     auto *settings = window.findChild<QPushButton *>("pushButtonSettings");
     if (!autoscale || !settings || settings->parentWidget() != autoscale->parentWidget()
@@ -119,7 +185,6 @@ int main(int argc, char **argv)
 
     auto *gateMarkers = window.findChild<QCheckBox*>("checkBoxGateMarkers");
     auto *tdr = window.findChild<QCheckBox*>("checkBoxTDR");
-    auto *plot = window.findChild<QCustomPlot*>("widgetGraph");
     auto *startLine = plot ? plot->findChild<QCPItemStraightLine*>("gateStartLine") : nullptr;
     auto *stopLine = plot ? plot->findChild<QCPItemStraightLine*>("gateStopLine") : nullptr;
     if (!gateMarkers || !tdr || !startLine || !stopLine || startLine->visible())

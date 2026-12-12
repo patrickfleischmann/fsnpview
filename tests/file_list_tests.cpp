@@ -149,6 +149,14 @@ int main(int argc, char **argv)
     all->click();
     if (!verify(plot->graphCount() == 2 && all->checkState() == Qt::Checked, "Show all from mixed"))
         return 1;
+    all->click();
+    all->click();
+    if (!verify(plot->graphCount() == 1 && all->checkState() == Qt::PartiallyChecked &&
+                model->index(0, 0).data(Qt::CheckStateRole).toInt() == Qt::Checked &&
+                model->index(1, 0).data(Qt::CheckStateRole).toInt() == Qt::Unchecked,
+                "Restore the previous mix of file traces after hiding all"))
+        return 1;
+    all->click();
 
     table->setFocus();
     auto *selection = table->selectionModel();

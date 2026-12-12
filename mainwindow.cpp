@@ -261,6 +261,7 @@ MainWindow::~MainWindow()
 
 namespace {
 constexpr int DifferenceRole = Qt::UserRole + 1;
+constexpr int PartialVisibilityRole = Qt::UserRole + 2;
 constexpr int FileColumn = 2;
 constexpr int FolderColumn = 3;
 }
@@ -328,37 +329,9 @@ void MainWindow::setupViews()
         header->setSortIndicatorShown(true);
         sortFileRows();
     });
-    m_fileVisibilityCheckbox = new QCheckBox(header->viewport());
-    m_fileVisibilityCheckbox->setObjectName(QStringLiteral("fileVisibilityCheckbox"));
-    m_fileVisibilityCheckbox->setAccessibleName(tr("Show or hide all file traces"));
-    m_fileVisibilityCheckbox->setToolTip(m_fileVisibilityCheckbox->accessibleName());
-    m_fileVisibilityCheckbox->setTristate(true);
-    auto positionCheckbox = [this, header] {
-        auto *box = m_fileVisibilityCheckbox;
-        box->resize(box->sizeHint());
-        box->move(header->sectionViewportPosition(0) + (header->sectionSize(0) - box->width()) / 2,
-                  (header->height() - box->height()) / 2);
-    };
-    connect(header, &QHeaderView::geometriesChanged, this, positionCheckbox);
-    connect(header, &QHeaderView::sectionResized, this, positionCheckbox);
-    connect(files->horizontalScrollBar(), &QScrollBar::valueChanged, this, positionCheckbox);
-    connect(m_fileVisibilityCheckbox, &QCheckBox::clicked, this, [this] {
-        // Qt cycles unchecked -> partial -> checked -> unchecked.
-        const auto state = m_fileVisibilityCheckbox->checkState() == Qt::Unchecked
-            ? Qt::Unchecked : Qt::Checked;
-        {
-            QScopedValueRollback bulkChange(m_changingFileVisibility, true);
-            for (int row = 0; row < m_network_files_model->rowCount(); ++row)
-                m_network_files_model->item(row, 0)->setCheckState(state);
-        }
-        updatePlots();
-    });
-    connect(m_network_files_model, &QAbstractItemModel::rowsInserted, this, &MainWindow::updateFileVisibilityCheckbox);
-    connect(m_network_files_model, &QAbstractItemModel::rowsRemoved, this, &MainWindow::updateFileVisibilityCheckbox);
+    setupVisibilityCheckbox(files, m_network_files_model, QStringLiteral("fileVisibilityCheckbox"),
+                            tr("Show or hide all file traces"));
     setupTableColumns(files);
-    files->setColumnWidth(0, qMax(files->columnWidth(0), m_fileVisibilityCheckbox->sizeHint().width() + 4));
-    positionCheckbox();
-    updateFileVisibilityCheckbox();
     files->viewport()->installEventFilter(this);
     ui->widgetGraph->installEventFilter(this);
     files->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -379,6 +352,9 @@ void MainWindow::setupViews()
     ui->tableViewNetworkLumped->setSelectionBehavior(QAbstractItemView::SelectRows);
     ui->tableViewNetworkLumped->setItemDelegate(new SelectionBoldDelegate(ui->tableViewNetworkLumped));
     ui->tableViewNetworkLumped->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
+    setupVisibilityCheckbox(ui->tableViewNetworkLumped, m_network_lumped_model,
+                            QStringLiteral("lumpedVisibilityCheckbox"),
+                            tr("Show or hide all lumped element traces"));
     setupTableColumns(ui->tableViewNetworkLumped);
 
 
@@ -391,7 +367,82 @@ void MainWindow::setupViews()
     ui->tableViewCascade->setSelectionBehavior(QAbstractItemView::SelectRows);
     ui->tableViewCascade->setDropIndicatorShown(true);
     ui->tableViewCascade->setItemDelegate(new SelectionBoldDelegate(ui->tableViewCascade));
+    setupVisibilityCheckbox(ui->tableViewCascade, m_network_cascade_model,
+                            QStringLiteral("cascadeVisibilityCheckbox"),
+                            tr("Show or hide the cascade trace"));
     setupTableColumns(ui->tableViewCascade);
+}
+
+void MainWindow::setupVisibilityCheckbox(QTableView *view, NetworkItemModel *model,
+                                         const QString &objectName, const QString &label)
+{
+    auto *header = view->horizontalHeader();
+    auto *box = new QCheckBox(header->viewport());
+    box->setObjectName(objectName);
+    box->setAccessibleName(label);
+    box->setToolTip(label);
+    box->setTristate(true);
+
+    const auto positionCheckbox = [header, box] {
+        box->resize(box->sizeHint());
+        box->move(header->sectionViewportPosition(ColumnCheck) +
+                      (header->sectionSize(ColumnCheck) - box->width()) / 2,
+                  (header->height() - box->height()) / 2);
+    };
+    connect(header, &QHeaderView::geometriesChanged, box, positionCheckbox);
+    connect(header, &QHeaderView::sectionResized, box, positionCheckbox);
+    connect(view->horizontalScrollBar(), &QScrollBar::valueChanged, box, positionCheckbox);
+    positionCheckbox();
+
+    const auto updateCheckbox = [model, box] {
+        int checked = 0;
+        const int count = model->rowCount();
+        for (int row = 0; row < count; ++row)
+            checked += model->item(row, ColumnCheck)->checkState() == Qt::Checked;
+        box->setEnabled(count > 0);
+        box->setCheckState(checked == 0 ? Qt::Unchecked
+            : checked == count ? Qt::Checked : Qt::PartiallyChecked);
+        if (box->checkState() == Qt::PartiallyChecked) {
+            // Keep the remembered state with each item so it follows sorted and moved rows.
+            const QSignalBlocker blocker(model);
+            for (int row = 0; row < count; ++row) {
+                auto *item = model->item(row, ColumnCheck);
+                item->setData(item->checkState() == Qt::Checked, PartialVisibilityRole);
+            }
+        }
+    };
+    connect(model, &QAbstractItemModel::rowsInserted, box, updateCheckbox);
+    connect(model, &QAbstractItemModel::rowsRemoved, box, updateCheckbox);
+    connect(model, &QAbstractItemModel::dataChanged, box,
+            [this, updateCheckbox](const QModelIndex &first, const QModelIndex &, const QList<int> &roles) {
+        if (!m_changingTraceVisibility && first.column() == ColumnCheck &&
+                (roles.isEmpty() || roles.contains(Qt::CheckStateRole)))
+            updateCheckbox();
+    });
+    connect(box, &QCheckBox::clicked, this, [this, model, box, updateCheckbox] {
+        // Qt cycles unchecked -> partial -> checked -> unchecked.
+        const auto state = box->checkState();
+        const int count = model->rowCount();
+        bool restorePartial = false;
+        if (state == Qt::PartiallyChecked) {
+            for (int row = 0; row < count && !restorePartial; ++row)
+                restorePartial = model->item(row, ColumnCheck)->data(PartialVisibilityRole).toBool();
+        }
+        {
+            QScopedValueRollback bulkChange(m_changingTraceVisibility, true);
+            for (int row = 0; row < count; ++row) {
+                auto *item = model->item(row, ColumnCheck);
+                const bool visible = state != Qt::Unchecked &&
+                    (!restorePartial || item->data(PartialVisibilityRole).toBool());
+                item->setCheckState(visible ? Qt::Checked : Qt::Unchecked);
+            }
+        }
+        updateCheckbox();
+        updatePlots();
+        if (model == m_network_cascade_model)
+            updateCascadeStatusIcons();
+    });
+    updateCheckbox();
 }
 
 void MainWindow::setupTableColumns(QTableView* view)
@@ -399,6 +450,8 @@ void MainWindow::setupTableColumns(QTableView* view)
     view->resizeColumnToContents(0);
     view->resizeColumnToContents(1);
     QHeaderView *header = view->horizontalHeader();
+    if (auto *box = header->viewport()->findChild<QCheckBox *>())
+        view->setColumnWidth(ColumnCheck, qMax(view->columnWidth(ColumnCheck), box->sizeHint().width() + 4));
     header->setSectionResizeMode(0, QHeaderView::Fixed);
     header->setSectionResizeMode(1, QHeaderView::Fixed);
     for (int i = 2; i < view->model()->columnCount(); ++i) {
@@ -694,7 +747,7 @@ void MainWindow::addNetworkToCascade(Network* network)
     QList<QStandardItem*> items;
     QStandardItem* checkItem = new QStandardItem();
     checkItem->setCheckable(true);
-    checkItem->setCheckState(Qt::Checked);
+    checkItem->setCheckState(network->isActive() ? Qt::Checked : Qt::Unchecked);
     checkItem->setData(QVariant::fromValue(reinterpret_cast<quintptr>(network)), Qt::UserRole);
     items.append(checkItem);
 
@@ -876,7 +929,7 @@ void MainWindow::onNetworkDropped(Network* network, int row, const QModelIndex& 
         QList<QStandardItem*> items;
         QStandardItem* checkItem = new QStandardItem();
         checkItem->setCheckable(true);
-        checkItem->setCheckState(Qt::Checked);
+        checkItem->setCheckState(cloned->isActive() ? Qt::Checked : Qt::Unchecked);
         checkItem->setData(QVariant::fromValue(reinterpret_cast<quintptr>(cloned)), Qt::UserRole);
         items.append(checkItem);
         QStandardItem* colorItem = new QStandardItem();
@@ -923,7 +976,6 @@ void MainWindow::updatePlots()
 
     m_plot_manager->updatePlots(checked_sparams, type);
     syncDifferenceRows();
-    updateFileVisibilityCheckbox();
 }
 
 void MainWindow::applyPhaseUnwrapSetting(bool unwrap)
@@ -1044,17 +1096,6 @@ QString MainWindow::iconResourceForNetwork(const Network* network) const
 }
 
 
-void MainWindow::updateFileVisibilityCheckbox()
-{
-    int checked = 0;
-    const int count = m_network_files_model->rowCount();
-    for (int row = 0; row < count; ++row)
-        checked += m_network_files_model->item(row, 0)->checkState() == Qt::Checked;
-    m_fileVisibilityCheckbox->setEnabled(count > 0);
-    m_fileVisibilityCheckbox->setCheckState(checked == 0 ? Qt::Unchecked
-        : checked == count ? Qt::Checked : Qt::PartiallyChecked);
-}
-
 void MainWindow::onNetworkFilesModelChanged(QStandardItem *item)
 {
     if (item->column() != 0)
@@ -1076,7 +1117,7 @@ void MainWindow::onNetworkFilesModelChanged(QStandardItem *item)
             }
         }
     }
-    if (!m_changingFileVisibility)
+    if (!m_changingTraceVisibility)
         updatePlots();
 }
 
@@ -1087,7 +1128,8 @@ void MainWindow::onNetworkLumpedModelChanged(QStandardItem *item)
         Network* network = reinterpret_cast<Network*>(net_ptr_val);
         if(network) {
             network->setVisible(item->checkState() == Qt::Checked);
-            updatePlots();
+            if (!m_changingTraceVisibility)
+                updatePlots();
         }
     } else if (isParameterValueColumn(item->column())) {
         int parameterIndex = parameterIndexFromColumn(item->column());
@@ -1121,8 +1163,10 @@ void MainWindow::onNetworkCascadeModelChanged(QStandardItem *item)
         Network* network = reinterpret_cast<Network*>(net_ptr_val);
         if(network) {
             network->setActive(item->checkState() == Qt::Checked);
-            updatePlots();
-            updateCascadeStatusIcons();
+            if (!m_changingTraceVisibility) {
+                updatePlots();
+                updateCascadeStatusIcons();
+            }
         }
     } else if (item->column() == ColumnTo || item->column() == ColumnFrom) {
         if (!m_cascade)

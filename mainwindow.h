@@ -109,17 +109,17 @@ private:
     void setupModels();
     void setupViews();
     void setupShortcuts();
-    void updateFileVisibilityCheckbox();
+    void setupVisibilityCheckbox(QTableView *view, NetworkItemModel *model,
+                                 const QString &objectName, const QString &label);
     void updateFileSelectionOrder();
     void sortFileRows();
     void syncDifferenceRows();
     void createFileDifferences();
     void clearTraceSelection();
-    QCheckBox *m_fileVisibilityCheckbox = nullptr;
     QList<QPersistentModelIndex> m_fileSelectionOrder;
     int m_fileSortColumn = -1;
     Qt::SortOrder m_fileSortOrder = Qt::AscendingOrder;
-    bool m_changingFileVisibility = false;
+    bool m_changingTraceVisibility = false;
     QPoint m_plotPressPosition;
     void setupTableColumns(QTableView* view);
     void updateNetworkTablesGeometry();
