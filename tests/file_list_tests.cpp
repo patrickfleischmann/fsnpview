@@ -4,14 +4,18 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QDir>
+#include <QDragEnterEvent>
 #include <QFile>
 #include <QHeaderView>
 #include <QKeyEvent>
+#include <QLineEdit>
 #include <QMouseEvent>
+#include <QMimeData>
 #include <QPushButton>
 #include <QTableView>
 #include <QTemporaryDir>
 #include <QToolBar>
+#include <QUrl>
 
 #include <cmath>
 #include <iostream>
@@ -38,6 +42,25 @@ void click(QWidget *widget, const QPoint &pos, Qt::KeyboardModifiers modifiers =
     QApplication::sendEvent(widget, &press);
     QApplication::sendEvent(widget, &release);
 }
+
+bool dropFiles(QWidget *widget, const QList<QUrl> &urls)
+{
+    QMimeData data;
+    data.setText(urls.first().toString());
+    data.setUrls(urls);
+    const QPoint pos = widget->rect().center();
+    QDragEnterEvent enter(pos, Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(widget, &enter);
+    if (!enter.isAccepted())
+        return false;
+    QDragMoveEvent move(pos, Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(widget, &move);
+    if (!move.isAccepted())
+        return false;
+    QDropEvent drop(pos, Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(widget, &drop);
+    return drop.isAccepted();
+}
 }
 
 int main(int argc, char **argv)
@@ -52,7 +75,7 @@ int main(int argc, char **argv)
     for (const auto &folder : {QStringLiteral("first"), QStringLiteral("second")}) {
         if (!QDir(temp.path()).mkdir(folder))
             return 1;
-        QFile file(temp.filePath(folder + "/same.s2p"));
+        QFile file(temp.filePath(folder + "/same.S2P"));
         if (!file.open(QIODevice::WriteOnly))
             return 1;
         const QByteArray value = files.isEmpty() ? "0.1" : "0.2";
@@ -85,8 +108,21 @@ int main(int argc, char **argv)
     }
     window.findChild<QCheckBox *>("checkBoxS21")->setChecked(false);
     window.findChild<QCheckBox *>("checkBoxS11")->setChecked(true);
-    window.processFiles(files, true);
     auto *model = table->model();
+    const QUrl remote(QStringLiteral("https://example.invalid/network.s2p"));
+    const QUrl directory = QUrl::fromLocalFile(temp.path());
+    const QString unrelated = temp.filePath("network.txt");
+    if (!QFile::copy(files.at(0), unrelated))
+        return 1;
+    const QUrl textFile = QUrl::fromLocalFile(unrelated);
+    if (!verify(!dropFiles(plot, {remote, directory, textFile}) && model->rowCount() == 0,
+                "Ignore drops without local Touchstone files") ||
+        !verify(dropFiles(window.findChild<QLineEdit *>("lineEditFminNetworks"),
+                          {QUrl::fromLocalFile(files.at(0)), remote,
+                           QUrl::fromLocalFile(files.at(1)), directory, textFile}),
+                "Open each local Touchstone file dropped over an editable field"))
+        return 1;
+    autoscale->click();
     if (!verify(model->rowCount() == 2 && all->checkState() == Qt::Checked &&
                 model->headerData(3, Qt::Horizontal).toString() == "Folder" &&
                 model->headerData(4, Qt::Horizontal).toString() == "fmin" &&
@@ -126,11 +162,36 @@ int main(int argc, char **argv)
     if (!verify(marker && marker->graph(), "Marker initially attached"))
         return 1;
     marker->setGraphKey(2);
+    marker->updatePosition();
     const auto initialTarget = marker->graph();
+    const QPointF initialPosition = marker->position->coords();
     selectRow(1);
-    if (!verify(marker->graph() != initialTarget && marker->graphKey() == 2, "Marker follows selected trace"))
+    if (!verify(marker->graph() == initialTarget && marker->position->coords() == initialPosition,
+                "Selecting a trace preserves the enabled cursor position"))
         return 1;
 
+    window.findChild<QCheckBox *>("checkBoxCursorB")->setChecked(true);
+    QCPItemTracer *secondMarker = nullptr;
+    for (int i = 0; i < plot->itemCount() && !secondMarker; ++i) {
+        auto *tracer = qobject_cast<QCPItemTracer *>(plot->item(i));
+        if (tracer && tracer != marker && tracer->visible())
+            secondMarker = tracer;
+    }
+    const auto selectedGraphs = plot->selectedGraphs();
+    if (!verify(secondMarker && selectedGraphs.size() == 1 && secondMarker->graph() == selectedGraphs.first() &&
+                secondMarker->graph() != initialTarget && marker->graph() == initialTarget &&
+                marker->position->coords() == initialPosition,
+                "Enabling the second cursor attaches only that cursor to the selected trace"))
+        return 1;
+    const auto selectedTarget = secondMarker->graph();
+    const QPointF selectedPosition = secondMarker->position->coords();
+    key(*table, Qt::Key_Escape);
+    if (!verify(marker->graph() == initialTarget && marker->position->coords() == initialPosition &&
+                secondMarker->graph() == selectedTarget && secondMarker->position->coords() == selectedPosition,
+                "Clearing trace selection preserves both cursor positions"))
+        return 1;
+
+    selectRow(1);
     selectRow(0);
     key(*table, Qt::Key_Minus);
     if (!verify(model->rowCount() == 3 && plot->graphCount() == 3, "Difference appears in the file list"))
@@ -188,12 +249,14 @@ int main(int argc, char **argv)
     const auto other = temp.filePath("first/a.s2p");
     if (!QFile::copy(files.at(0), other))
         return 1;
-    window.processFiles({other});
+    if (!verify(dropFiles(window.cascadeTableView()->viewport(), {QUrl::fromLocalFile(other)}),
+                "Open a Touchstone file dropped on the cascade table"))
+        return 1;
     clickHeader(2);
     if (!verify(model->index(0, 2).data().toString() == "a.s2p", "File header sorts ascending"))
         return 1;
     clickHeader(2);
-    if (!verify(model->index(0, 2).data().toString() == "same.s2p", "Repeated File click sorts descending"))
+    if (!verify(model->index(0, 2).data().toString() == "same.S2P", "Repeated File click sorts descending"))
         return 1;
 
     window.findChild<QCheckBox *>("checkBoxS21")->setChecked(true);

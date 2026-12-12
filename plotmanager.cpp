@@ -1243,7 +1243,9 @@ void PlotManager::setCursorAVisible(bool visible)
                                           m_plot->yAxis->range().center());
         }
     }
-    retargetMarkers();
+    if (visible)
+        attachCursorToSelectedTrace(mTracerA);
+    updateTracers();
     m_plot->replot();
 }
 
@@ -1311,7 +1313,9 @@ void PlotManager::setCursorBVisible(bool visible)
                                           m_plot->yAxis->range().center());
         }
     }
-    retargetMarkers();
+    if (visible)
+        attachCursorToSelectedTrace(mTracerB);
+    updateTracers();
     m_plot->replot();
 }
 
@@ -2084,8 +2088,9 @@ void PlotManager::refreshSelectionOrder()
     }
 }
 
-void PlotManager::retargetMarkers()
+void PlotManager::attachCursorToSelectedTrace(QCPItemTracer *tracer)
 {
+    refreshSelectionOrder();
     QCPGraph *graph = nullptr;
     QCPCurve *curve = nullptr;
     for (auto it = m_selectionOrder.crbegin(); it != m_selectionOrder.crend(); ++it) {
@@ -2099,30 +2104,15 @@ void PlotManager::retargetMarkers()
         }
     }
 
-    if (!graph && m_currentPlotType != PlotType::Smith)
-        graph = firstGraph();
-    if (!curve && m_currentPlotType == PlotType::Smith)
-        curve = firstSmithCurve();
-
-    for (auto *tracer : {mTracerA, mTracerB}) {
-        if (!tracer || !tracer->visible())
-            continue;
-        if (m_currentPlotType == PlotType::Smith) {
-            if (!curve || m_tracerCurves.value(tracer) == curve)
-                continue;
-            const double frequency = markerValue(tracer);
-            m_tracerCurves[tracer] = curve;
-            setSmithMarkerFrequency(tracer, frequency);
-        } else if (tracer->graph() != graph) {
-            const double key = markerValue(tracer);
-            tracer->setGraph(graph);
-            if (graph)
-                tracer->setGraphKey(key);
-            else
-                setCartesianMarkerValue(tracer, key);
-        }
+    if (curve && m_tracerCurves.value(tracer) != curve) {
+        const double frequency = markerValue(tracer);
+        m_tracerCurves[tracer] = curve;
+        setSmithMarkerFrequency(tracer, frequency);
+    } else if (graph && tracer->graph() != graph) {
+        const double key = markerValue(tracer);
+        tracer->setGraph(graph);
+        tracer->setGraphKey(key);
     }
-    updateTracers();
 }
 
 void PlotManager::selectionChanged()
@@ -2131,7 +2121,6 @@ void PlotManager::selectionChanged()
         return;
 
     refreshSelectionOrder();
-    retargetMarkers();
 
     constexpr double selectionWidthIncrease = 2.0;
     const QColor defaultSelectionColor(80, 80, 255);

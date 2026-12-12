@@ -63,7 +63,7 @@ public slots:
 private:
     QList<QPointer<QCPAbstractPlottable>> m_selectionOrder;
     void refreshSelectionOrder();
-    void retargetMarkers();
+    void attachCursorToSelectedTrace(QCPItemTracer *tracer);
     void updateGateMarkers();
     QCPItemStraightLine *m_gateStartLine = nullptr;
     QCPItemStraightLine *m_gateStopLine = nullptr;

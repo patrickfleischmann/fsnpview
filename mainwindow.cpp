@@ -13,6 +13,10 @@
 #include <QMenu>
 #include <QToolBar>
 #include <QFileInfo>
+#include <QDragEnterEvent>
+#include <QMimeData>
+#include <QRegularExpression>
+#include <QUrl>
 #include <QMouseEvent>
 #include <QScopedValueRollback>
 #include <QCheckBox>
@@ -57,6 +61,21 @@
 #include <utility>
 
 namespace {
+
+QStringList droppedTouchstoneFiles(const QMimeData *mimeData)
+{
+    static const QRegularExpression suffix(QStringLiteral("^s(?:[0-9]+|n)p$"),
+                                           QRegularExpression::CaseInsensitiveOption);
+    QStringList files;
+    for (const QUrl &url : mimeData->urls()) {
+        if (!url.isLocalFile())
+            continue;
+        const QFileInfo file(url.toLocalFile());
+        if (suffix.match(file.suffix()).hasMatch() && file.isFile())
+            files.append(file.filePath());
+    }
+    return files;
+}
 
 class SelectionBoldDelegate : public QStyledItemDelegate
 {
@@ -103,6 +122,7 @@ MainWindow::MainWindow(QWidget *parent)
     , m_cascadeStatusIconLayout(nullptr)
 {
     ui->setupUi(this);
+    setAcceptDrops(true);
     if (QMenuBar* bar = menuBar())
         bar->setVisible(false);
     ui->statusbar->setEnabled(true);
@@ -226,6 +246,11 @@ MainWindow::MainWindow(QWidget *parent)
     m_plot_manager->autoscale();
     QTimer::singleShot(0, this, &MainWindow::updateNetworkTablesGeometry);
     updateCascadeStatusIcons();
+
+    for (auto *child : findChildren<QWidget *>()) {
+        if (child->acceptDrops())
+            child->installEventFilter(this);
+    }
 }
 
 MainWindow::~MainWindow()
@@ -1593,6 +1618,26 @@ void MainWindow::on_actionOpen_triggered()
     }
 }
 
+void MainWindow::dragEnterEvent(QDragEnterEvent *event)
+{
+    if (!droppedTouchstoneFiles(event->mimeData()).isEmpty())
+        event->acceptProposedAction();
+}
+
+void MainWindow::dragMoveEvent(QDragMoveEvent *event)
+{
+    event->acceptProposedAction();
+}
+
+void MainWindow::dropEvent(QDropEvent *event)
+{
+    const QStringList files = droppedTouchstoneFiles(event->mimeData());
+    if (files.isEmpty())
+        return;
+    event->acceptProposedAction();
+    processFiles(files);
+}
+
 void MainWindow::onSaveCascadeTriggered()
 {
     if (!m_cascade || m_cascade->getNetworks().isEmpty()) {
@@ -2153,6 +2198,14 @@ void MainWindow::on_lineEditMouseWheelMult_editingFinished()
 
 bool MainWindow::eventFilter(QObject *obj, QEvent *event)
 {
+    if (event->type() == QEvent::DragEnter) {
+        auto *drag = static_cast<QDragEnterEvent *>(event);
+        if (!droppedTouchstoneFiles(drag->mimeData()).isEmpty()) {
+            // Let the window handle file drops over children such as editable fields.
+            drag->ignore();
+            return true;
+        }
+    }
     if (obj == ui->widgetGraph) {
         if (event->type() == QEvent::MouseButtonPress) {
             m_plotPressPosition = static_cast<QMouseEvent *>(event)->position().toPoint();
